@@ -11,9 +11,10 @@ their time on design, data flow and the parts no rule can judge.
 
 No dependencies, no service, no API key. Python 3.10 or newer.
 
-**Status: 0.1.0, early.** Source scanning with five detectors and JSON output.
-The human-readable report, SARIF output, the remaining detectors and the STRIDE
-threat model are planned and tracked as issues (see [Roadmap](#roadmap)); they
+**Status: 0.1.0, early.** Source scanning with five detectors and JSON output,
+plus a STRIDE threat model generated from an architecture description. The
+human-readable report, SARIF output, the remaining detectors and the adaptive
+rule tuning are planned and tracked as issues (see [Roadmap](#roadmap)); they
 are not in the code yet, and nothing in this README claims they are.
 
 ## What works today
@@ -25,7 +26,9 @@ are not in the code yet, and nothing in this README claims they are.
 - `--min-severity` to filter, `--exclude` to skip paths, `-o` to write the
   result to a file, and `--fail-on` to turn a scan into a CI gate.
 - `rules` prints the rule table as JSON, so a report can be joined against it.
-- 82 unit tests; CI runs them on Linux and Windows across Python 3.10 to 3.13,
+- `threat-model` reads an architecture description and writes a STRIDE model,
+  in text or JSON (see [Threat model](#threat-model)).
+- 144 unit tests; CI runs them on Linux and Windows across Python 3.10 to 3.13,
   plus a job that scans the sample application and checks it found exactly the
   planted patterns.
 
@@ -128,6 +131,58 @@ The sample pairs every insecure function with the same job done safely
 `subprocess.run([...])` are all left alone. That pairing is in the test suite
 too, so a rule that starts firing on the safe form fails CI.
 
+## Threat model
+
+Source scanning answers "what is wrong in this code". The other half of a review
+is "what could go wrong in this design", so the same tool reads a description of
+the system and writes a STRIDE model from it:
+
+```bash
+appsec-review threat-model examples/architecture.json
+```
+
+The description is JSON (YAML too, if PyYAML is installed): components with the
+trust boundary each one sits in, and the data flows between them with the data
+carried and the controls that are actually stated. From that the model derives
+which STRIDE categories apply, per flow and per component, each with a reason
+and a mitigation.
+
+A real excerpt from `examples/architecture.json` in this repository, one flow
+as the tool prints it:
+
+```
+6 components, 5 data flows, 3 trust boundaries (internet, application, data)
+33 threats raised (12 high, 19 medium, 2 low), 13 categories already covered by a stated control
+
+student-browser -> results-api  (internet -> application)
+  data: session token, student id over HTTPS
+  R Repudiation [MEDIUM] - The flow is not logged, so student-browser can deny having sent it and results-api cannot show otherwise.
+      Why: logged is false on this flow
+      Mitigation: Log the caller identity, the action and a correlation id when results-api receives the flow, and keep that log where the caller cannot edit it.
+  D Denial of service [MEDIUM] - results-api is reachable from the internet and accepts this flow, so a flood arrives at it directly with nothing in between to absorb it.
+      Why: the receiving end of the flow is internet-facing and the flow crosses a boundary
+      Mitigation: Bound the work one request can cause (payload size, timeouts, pagination), rate-limit per caller at the edge, and queue anything expensive.
+  addressed: Spoofing (authentication stated on the flow)
+  addressed: Tampering (encryption in transit covers integrity on the path)
+  addressed: Information disclosure (encryption stated on the flow)
+```
+
+How applicability is decided, so the output can be argued with:
+
+| Category | Raised when |
+| --- | --- |
+| Spoofing | a flow states no authentication and crosses a boundary; a service or datastore states no authentication control; an internet-facing client is trusted to identify itself |
+| Tampering | a flow crosses a boundary in the clear; a datastore states no integrity control; an internet-facing service states no input validation |
+| Repudiation | a flow is not logged, or carries sensitive data across a boundary with no stated logging; a service or datastore states no audit trail |
+| Information disclosure | sensitive data moves or rests with no stated encryption |
+| Denial of service | an internet-facing service or datastore states no rate limit; a crossing flow lands on an internet-facing component |
+| Elevation of privilege | a flow enters a more trusted boundary; a service authenticates users but states no authorisation check; a shared datastore states no least privilege |
+
+A category a stated control already covers is reported as `addressed` rather
+than raised, with the control that covers it, so the model says what is missing
+instead of listing all six categories on every element. The generator is
+deterministic: the same description always produces the same model.
+
 ## Exit codes
 
 | Code | Meaning |
@@ -168,7 +223,8 @@ Tracked as issues on this repository, in the order they will be built:
 3. [#3](https://github.com/ar-yan9/appsec-review/issues/3) A human-readable text
    report.
 4. [#4](https://github.com/ar-yan9/appsec-review/issues/4) A STRIDE threat model
-   generated from an architecture description file.
+   generated from an architecture description file - **done**, see
+   [Threat model](#threat-model).
 5. [#5](https://github.com/ar-yan9/appsec-review/issues/5) Suppressions for
    R004 and for anything else a project wants to wave through, counted rather
    than dropped.
@@ -180,16 +236,19 @@ Tracked as issues on this repository, in the order they will be built:
 
 ```
 appsec_review/
-  models.py    Finding, Severity, RuleInfo and the parsed source file
-  rules.py     the five detectors, their CWE and OWASP mapping, and the registry
-  scanner.py   file walking, parsing, the scan result
-  cli.py       the command line: scan, rules, version
+  models.py       Finding, Severity, RuleInfo and the parsed source file
+  rules.py        the five detectors, their CWE and OWASP mapping, and the registry
+  scanner.py      file walking, parsing, the scan result
+  threatmodel.py  the architecture description and the STRIDE model built from it
+  cli.py          the command line: scan, rules, threat-model, version
 tests/
   test_rules.py     every rule, caught and not caught
   test_scanner.py   discovery, parsing, skipped files, result shape
-  test_cli.py       output, filters, exit codes, python -m
+  test_cli.py          output, filters, exit codes, python -m
+  test_threatmodel.py  parsing, validation, applicability per category, rendering
 examples/
-  vulnerable_app.py an insecure sample with a safe counterpart for each pattern
+  vulnerable_app.py  an insecure sample with a safe counterpart for each pattern
+  architecture.json  the system the threat-model example is generated from
 .github/workflows/
   ci.yml       tests on Linux and Windows, plus a self-scan job
 ```
