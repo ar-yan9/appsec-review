@@ -7,7 +7,7 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import rules, suppressions
+from . import rules, suppressions, tuning
 from .models import Finding, Severity, SourceFile
 from .suppressions import Ignore, Suppressed
 
@@ -41,6 +41,17 @@ class ScanResult:
     suppressed: list[Suppressed] = field(default_factory=list)
     skipped: list[tuple[str, str]] = field(default_factory=list)
     lines_scanned: int = 0
+    tuning: dict | None = None
+    reflections: dict[str, dict] = field(default_factory=dict)
+
+    def finding_payload(self, finding: Finding) -> dict:
+        """One finding as JSON, with the fingerprint a verdict refers to."""
+        payload = finding.to_dict()
+        key = tuning.fingerprint(finding)
+        payload["fingerprint"] = key
+        if key in self.reflections:
+            payload.update(self.reflections[key])
+        return payload
 
     def count_by_severity(self) -> dict[str, int]:
         counts = {severity.value: 0 for severity in Severity}
@@ -62,7 +73,7 @@ class ScanResult:
         return dict(sorted(counts.items()))
 
     def to_dict(self) -> dict:
-        return {
+        payload = {
             "tool": "appsec-review",
             "targets": list(self.targets),
             "files_scanned": len(self.files),
@@ -75,9 +86,12 @@ class ScanResult:
                 "suppressed_by_rule": self.count_suppressed_by_rule(),
             },
             "skipped": [{"path": path, "reason": reason} for path, reason in self.skipped],
-            "findings": [finding.to_dict() for finding in self.findings],
+            "findings": [self.finding_payload(finding) for finding in self.findings],
             "suppressed": [entry.to_dict() for entry in self.suppressed],
         }
+        if self.tuning is not None:
+            payload["tuning"] = self.tuning
+        return payload
 
 
 def _path_forms(path: Path) -> list[str]:
@@ -87,8 +101,13 @@ def _path_forms(path: Path) -> list[str]:
     apply to a tree that lives under a temporary directory, and what lets it
     prune the directory itself rather than only the files inside it.
     """
-    parts = [part for part in path.as_posix().split("/") if part]
-    return ["/".join(parts[index:]) for index in range(len(parts))]
+    text = path.as_posix()
+    prefix = "/" if text.startswith("/") else ""
+    parts = [part for part in text.split("/") if part]
+    return [
+        (prefix if index == 0 else "") + "/".join(parts[index:])
+        for index in range(len(parts))
+    ]
 
 
 def _excluded(path: Path, patterns: list[str]) -> bool:
