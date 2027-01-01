@@ -12,7 +12,7 @@ import json
 import sys
 from pathlib import Path
 
-from . import __version__, rules, threatmodel
+from . import __version__, rules, suppressions, threatmodel
 from .models import Severity
 from .scanner import scan_targets
 
@@ -50,6 +50,19 @@ def build_parser() -> argparse.ArgumentParser:
         choices=FAIL_ON_CHOICES,
         default="none",
         help="exit 1 when a finding at this severity or worse is reported",
+    )
+    scan.add_argument(
+        "--ignore",
+        action="append",
+        default=[],
+        metavar="RULE[:PATH]",
+        help="suppress a rule, everywhere or for matching paths; repeatable",
+    )
+    scan.add_argument(
+        "--config",
+        metavar="FILE",
+        help=f"read suppressions from this file (default: {suppressions.DEFAULT_CONFIG} "
+        "when it exists)",
     )
     scan.add_argument(
         "-o",
@@ -103,7 +116,25 @@ def main(argv: list[str] | None = None) -> int:
             print(f"appsec-review: no such file or directory: {path}", file=sys.stderr)
         return 2
 
-    result = scan_targets(args.paths, exclude=args.exclude, min_severity=minimum)
+    try:
+        ignores = [suppressions.parse_option(spec) for spec in args.ignore]
+        config_path = Path(args.config) if args.config else Path(suppressions.DEFAULT_CONFIG)
+        if config_path.exists():
+            ignores.extend(suppressions.load_config(config_path))
+        elif args.config:
+            print(f"appsec-review: no such config file: {config_path}", file=sys.stderr)
+            return 2
+    except suppressions.SuppressionError as error:
+        print(f"appsec-review: {error}", file=sys.stderr)
+        return 2
+
+    try:
+        result = scan_targets(
+            args.paths, exclude=args.exclude, min_severity=minimum, ignores=ignores
+        )
+    except suppressions.SuppressionError as error:
+        print(f"appsec-review: {error}", file=sys.stderr)
+        return 2
     payload = json.dumps(result.to_dict(), indent=2)
     _emit(payload, args.output)
 
