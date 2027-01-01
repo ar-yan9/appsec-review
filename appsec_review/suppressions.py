@@ -92,8 +92,13 @@ class Suppressed:
 
 
 def _path_forms(path: str) -> list[str]:
-    parts = [part for part in path.replace("\\", "/").split("/") if part]
-    return ["/".join(parts[index:]) for index in range(len(parts))]
+    text = path.replace("\\", "/")
+    prefix = "/" if text.startswith("/") else ""
+    parts = [part for part in text.split("/") if part]
+    return [
+        (prefix if index == 0 else "") + "/".join(parts[index:])
+        for index in range(len(parts))
+    ]
 
 
 def _path_matches(path: str, pattern: str) -> bool:

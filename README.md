@@ -12,10 +12,11 @@ their time on design, data flow and the parts no rule can judge.
 No dependencies, no service, no API key. Python 3.10 or newer.
 
 **Status: 0.1.0, early.** Source scanning with five detectors and JSON output,
-plus a STRIDE threat model generated from an architecture description. The
-human-readable report, SARIF output, the remaining detectors and the adaptive
-rule tuning are planned and tracked as issues (see [Roadmap](#roadmap)); they
-are not in the code yet, and nothing in this README claims they are.
+a STRIDE threat model generated from an architecture description, suppressions,
+and adaptive rule tuning from recorded verdicts. The human-readable report,
+SARIF output and the remaining detectors are planned and tracked as issues (see
+[Roadmap](#roadmap)); they are not in the code yet, and nothing in this README
+claims they are.
 
 ## What works today
 
@@ -30,7 +31,9 @@ are not in the code yet, and nothing in this README claims they are.
   in text or JSON (see [Threat model](#threat-model)).
 - Suppressions by comment, option or config file, with every suppressed finding
   counted rather than dropped (see [Suppressions](#suppressions)).
-- 184 unit tests; CI runs them on Linux and Windows across Python 3.10 to 3.13,
+- Recorded verdicts that tune later scans, and `suggest-rules` to propose what
+  to do next (see [Adaptive rule tuning](#adaptive-rule-tuning)).
+- 226 unit tests; CI runs them on Linux and Windows across Python 3.10 to 3.13,
   plus a job that scans the sample application and checks it found exactly the
   planted patterns.
 
@@ -246,6 +249,97 @@ and where the suppression came from, and the summary counts it. A real run:
 not fail a build, and a malformed directive fails the scan with the line number
 rather than quietly doing nothing.
 
+## Adaptive rule tuning
+
+A reviewer's verdict on a finding is the most useful data the tool never kept.
+It keeps it now, in a small local store, and uses it to tune the next scan. No
+service, no key, no model: this runs offline.
+
+```bash
+# 1. scan, and write the report the fingerprints come from
+appsec-review scan . -o report.json
+
+# 2. record what you found, one finding at a time
+appsec-review mark 134c22f3e5ed34d2 --true-positive  --reason "reachable from the request handler" --report report.json
+appsec-review mark f99a2414b5a5bb6a --false-positive --reason "the path is a constant here"           --report report.json
+
+# 3. the next scan is tuned by those verdicts
+appsec-review scan .
+```
+
+Verdicts live in `.appsec-review/verdicts.json`, keyed by a fingerprint of the
+rule, the path and the offending code, so a finding keeps its verdict when the
+line moves. Commit the file and a team shares one set of verdicts.
+
+What the verdicts change, once there are enough of them:
+
+- **A rule that keeps being marked false positive for one directory** (3 or
+  more, none confirmed) is suppressed there, with the count it was based on.
+- **A rule that keeps being confirmed** (3 or more) has its severity raised one
+  step.
+
+A real before and after, on three files each containing `os.system(...)` and
+`eval(...)`, with the three `os.system` findings marked false positive and the
+three `eval` findings confirmed:
+
+```
+before  {"info": 0, "low": 0, "medium": 0, "high": 6, "critical": 0}   6 findings
+after   {"info": 0, "low": 0, "medium": 0, "high": 0, "critical": 3}   3 findings, 3 suppressed
+
+"tuning": {
+  "verdicts": 6,
+  "adjustments": [
+    {"kind": "suppress", "rule": "R005", "target": "*",
+     "reason": "R005 suppressed for * automatically: 3 false positives recorded there and none confirmed",
+     "evidence": "3 false positives, 0 confirmed"},
+    {"kind": "raise", "rule": "R001", "target": "*",
+     "reason": "R001 raised from high to critical: 3 confirmed findings recorded",
+     "evidence": "3 confirmed", "severity": "critical"}
+  ]
+}
+```
+
+Nothing happens silently: a suppression from tuning is counted in the same
+`suppressed` list as any other, and every automatic decision appears in the
+scan's `tuning` block with its evidence. `--no-tuning` runs the scan as if no
+verdicts existed, and `--verdicts FILE` points at another store.
+
+`suggest-rules` reads the store and a scan and proposes what to do next:
+
+```bash
+appsec-review suggest-rules .
+```
+
+```
+Rule suggestions - from 6 recorded verdicts and a scan
+
+- R001 keeps being confirmed in the project root: 3 times. A project rule that
+  names the exact shape would be more precise than the general rule.
+- R005 keeps being marked false positive in the project root: 3 times. Narrow
+  the rule for that path, or keep the automatic suppression and note why.
+- `eval(...)` is confirmed 3 times (first at a.py:5). A rule for this shape in
+  this codebase would catch the variants the general rules miss.
+```
+
+### Optional: a local model's opinion
+
+If Ollama is running locally, `--reflect` asks it about each finding and records
+the answer next to that finding:
+
+```bash
+appsec-review scan . --reflect --model llama3
+```
+
+It is strictly optional. With Ollama not installed or not running, the scan
+carries on unchanged and says so:
+
+```json
+"tuning": {"reflection": ["Ollama not reachable at http://127.0.0.1:11434: ..."]}
+```
+
+CI never runs it, and the tests mock it; the skip path is tested for real against
+a closed port.
+
 ## Known limits
 
 These are real, and a review tool that hides them is worse than useless:
@@ -284,7 +378,8 @@ Tracked as issues on this repository, in the order they will be built:
    than dropped - **done**, see [Suppressions](#suppressions).
 6. [#6](https://github.com/ar-yan9/appsec-review/issues/6) Adaptive rule tuning:
    recorded reviewer verdicts suppress repeat false positives and raise
-   confirmed findings, with every automatic decision shown and counted.
+   confirmed findings, with every automatic decision shown and counted -
+   **done**, see [Adaptive rule tuning](#adaptive-rule-tuning).
 
 ## Layout
 
@@ -294,6 +389,7 @@ appsec_review/
   rules.py        the five detectors, their CWE and OWASP mapping, and the registry
   scanner.py      file walking, parsing, the scan result
   suppressions.py directives, options and the config file, and what they silenced
+  tuning.py       verdicts, the store, what they change, and the optional model
   threatmodel.py  the architecture description and the STRIDE model built from it
   cli.py          the command line: scan, rules, threat-model, version
 tests/
@@ -302,6 +398,7 @@ tests/
   test_cli.py          output, filters, exit codes, python -m
   test_threatmodel.py  parsing, validation, applicability per category, rendering
   test_suppressions.py directives, matching, the config file and the counts
+  test_tuning.py       fingerprints, the store, adjustments, suggestions, reflection
 examples/
   vulnerable_app.py  an insecure sample with a safe counterpart for each pattern
   architecture.json  the system the threat-model example is generated from
