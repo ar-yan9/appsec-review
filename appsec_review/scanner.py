@@ -7,8 +7,9 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import rules
+from . import rules, suppressions
 from .models import Finding, Severity, SourceFile
+from .suppressions import Ignore, Suppressed
 
 #: Directories that never hold first-party source worth reviewing.
 SKIP_DIRECTORIES = {
@@ -37,6 +38,7 @@ class ScanResult:
     targets: list[str]
     files: list[str] = field(default_factory=list)
     findings: list[Finding] = field(default_factory=list)
+    suppressed: list[Suppressed] = field(default_factory=list)
     skipped: list[tuple[str, str]] = field(default_factory=list)
     lines_scanned: int = 0
 
@@ -52,6 +54,13 @@ class ScanResult:
             counts[finding.rule_id] = counts.get(finding.rule_id, 0) + 1
         return dict(sorted(counts.items()))
 
+    def count_suppressed_by_rule(self) -> dict[str, int]:
+        counts: dict[str, int] = {}
+        for entry in self.suppressed:
+            rule_id = entry.finding.rule_id
+            counts[rule_id] = counts.get(rule_id, 0) + 1
+        return dict(sorted(counts.items()))
+
     def to_dict(self) -> dict:
         return {
             "tool": "appsec-review",
@@ -60,11 +69,14 @@ class ScanResult:
             "lines_scanned": self.lines_scanned,
             "summary": {
                 "total": len(self.findings),
+                "suppressed": len(self.suppressed),
                 "by_severity": self.count_by_severity(),
                 "by_rule": self.count_by_rule(),
+                "suppressed_by_rule": self.count_suppressed_by_rule(),
             },
             "skipped": [{"path": path, "reason": reason} for path, reason in self.skipped],
             "findings": [finding.to_dict() for finding in self.findings],
+            "suppressed": [entry.to_dict() for entry in self.suppressed],
         }
 
 
@@ -124,13 +136,20 @@ def scan_source(
     text: str,
     path: str = "<memory>",
     min_severity: Severity = Severity.INFO,
+    ignores: list[Ignore] | None = None,
 ) -> list[Finding]:
-    """Scan one piece of source held in a string. Used by the tests."""
+    """Scan one piece of source held in a string. Used by the tests.
+
+    Findings suppressed by a comment directive or by ``ignores`` are left out;
+    use :func:`scan_targets` when the count of suppressed findings matters.
+    """
     source = SourceFile.from_text(text, path)
+    file_ignores = suppressions.comment_ignores(source) + list(ignores or [])
     findings = [
         finding
         for finding in rules.run_all(source)
         if finding.severity.at_least(min_severity)
+        and suppressions.first_match(finding, file_ignores) is None
     ]
     return sorted(findings, key=Finding.sort_key)
 
@@ -139,6 +158,7 @@ def scan_targets(
     targets: list[str],
     exclude: list[str] | None = None,
     min_severity: Severity = Severity.INFO,
+    ignores: list[Ignore] | None = None,
 ) -> ScanResult:
     """Scan files and directories and return findings plus what was skipped."""
     result = ScanResult(targets=list(targets))
@@ -158,8 +178,14 @@ def scan_targets(
             continue
         result.files.append(display)
         result.lines_scanned += len(source.lines)
+        file_ignores = suppressions.comment_ignores(source) + list(ignores or [])
         for finding in rules.run_all(source):
-            if finding.severity.at_least(min_severity):
+            if not finding.severity.at_least(min_severity):
+                continue
+            match = suppressions.first_match(finding, file_ignores)
+            if match is None:
                 result.findings.append(finding)
+            else:
+                result.suppressed.append(Suppressed(finding, match.reason, match.source))
     result.findings.sort(key=Finding.sort_key)
     return result
