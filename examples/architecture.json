@@ -1,0 +1,91 @@
+{
+  "system": "Exam Results Portal",
+  "description": "Students read their marks, staff upload and publish them, and scanned answer sheets sit in object storage.",
+  "trust_boundaries": ["internet", "application", "data"],
+  "components": [
+    {
+      "name": "student-browser",
+      "type": "browser-client",
+      "boundary": "internet",
+      "internet_facing": true,
+      "data": ["session token"],
+      "controls": ["tls"]
+    },
+    {
+      "name": "staff-browser",
+      "type": "browser-client",
+      "boundary": "internet",
+      "internet_facing": true,
+      "data": ["staff credentials"],
+      "controls": ["tls", "mfa"]
+    },
+    {
+      "name": "results-api",
+      "type": "service",
+      "boundary": "application",
+      "internet_facing": true,
+      "authenticates": true,
+      "data": ["pii", "marks"],
+      "controls": ["input validation", "rate limiting"]
+    },
+    {
+      "name": "results-db",
+      "type": "datastore",
+      "boundary": "data",
+      "stores": ["pii", "marks"],
+      "controls": ["encryption at rest"]
+    },
+    {
+      "name": "answer-sheets",
+      "type": "datastore",
+      "boundary": "data",
+      "stores": ["scanned answer sheets"]
+    },
+    {
+      "name": "mail-service",
+      "type": "external",
+      "boundary": "internet",
+      "data": ["email address"],
+      "controls": ["tls"]
+    }
+  ],
+  "data_flows": [
+    {
+      "from": "student-browser",
+      "to": "results-api",
+      "data": ["session token", "student id"],
+      "protocol": "HTTPS",
+      "authenticated": true,
+      "encrypted": true,
+      "logged": false
+    },
+    {
+      "from": "staff-browser",
+      "to": "results-api",
+      "data": ["staff credentials", "marks"],
+      "protocol": "HTTPS",
+      "authenticated": true,
+      "encrypted": true,
+      "logged": true
+    },
+    {
+      "from": "results-api",
+      "to": "results-db",
+      "data": ["pii", "marks"],
+      "protocol": "PostgreSQL",
+      "authenticated": false
+    },
+    {
+      "from": "results-api",
+      "to": "answer-sheets",
+      "data": ["scanned answer sheets"],
+      "protocol": "S3 API"
+    },
+    {
+      "from": "results-api",
+      "to": "mail-service",
+      "data": ["email address", "result summary"],
+      "protocol": "HTTPS"
+    }
+  ]
+}
