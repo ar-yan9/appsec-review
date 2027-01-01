@@ -11,12 +11,12 @@ their time on design, data flow and the parts no rule can judge.
 
 No dependencies, no service, no API key. Python 3.10 or newer.
 
-**Status: 0.1.0, early.** Source scanning with five detectors and JSON output,
-a STRIDE threat model generated from an architecture description, suppressions,
-and adaptive rule tuning from recorded verdicts. The human-readable report,
-SARIF output and the remaining detectors are planned and tracked as issues (see
-[Roadmap](#roadmap)); they are not in the code yet, and nothing in this README
-claims they are.
+**Status: 0.1.0, early.** Source scanning with five detectors, JSON and SARIF
+2.1.0 output, a STRIDE threat model generated from an architecture description,
+suppressions, and adaptive rule tuning from recorded verdicts. The
+human-readable report and the remaining detectors are planned and tracked as
+issues (see [Roadmap](#roadmap)); they are not in the code yet, and nothing in
+this README claims they are.
 
 ## What works today
 
@@ -26,6 +26,9 @@ claims they are.
 - Five detectors, all working on the syntax tree (see [Rules](#rules)).
 - `--min-severity` to filter, `--exclude` to skip paths, `-o` to write the
   result to a file, and `--fail-on` to turn a scan into a CI gate.
+- `--format sarif` writes SARIF 2.1.0 for a code-scanning dashboard, with the
+  CWE and OWASP category on every rule, a `security-severity` GitHub can sort
+  on, and the same fingerprint the verdict store uses (see [SARIF](#sarif)).
 - `rules` prints the rule table as JSON, so a report can be joined against it.
 - `threat-model` reads an architecture description and writes a STRIDE model,
   in text or JSON (see [Threat model](#threat-model)).
@@ -61,9 +64,29 @@ appsec-review scan src/ --min-severity high -o findings.json
 # skip vendored code and tests, and fail CI on anything high
 appsec-review scan . --exclude "vendor/*" --exclude "*_test.py" --fail-on high
 
+# SARIF for a code-scanning dashboard
+appsec-review scan src/ --format sarif -o results.sarif
+
 # the rule table
 appsec-review rules
 ```
+
+## SARIF
+
+`--format sarif` writes one SARIF 2.1.0 run:
+
+- every rule in the driver, with its CWE as an `external/cwe/cwe-NNN` tag (the
+  form GitHub links), its OWASP category, and `security-severity` on the CVSS
+  0-10 scale that code scanning sorts on;
+- one result per finding, at its file, line and column, with the source line as
+  the region snippet;
+- `critical` and `high` map to `error`, `medium` to `warning`, `low` and `info`
+  to `note`, because SARIF has only those three levels;
+- the fingerprint the verdict store uses travels as `partialFingerprints`, so a
+  finding keeps its identity when it moves down a file and a fixed alert is
+  recognised as fixed;
+- suppressed findings stay out of `results` and are counted in an invocation
+  note instead, so the document never hides that they were found.
 
 ## Rules
 
@@ -347,7 +370,8 @@ These are real, and a review tool that hides them is worse than useless:
 - **Five rules.** `yaml.load` without `SafeLoader`, weak hashing, `assert` used
   for an access check, `tempfile.mktemp` and disabled TLS verification are not
   implemented yet (issue #2).
-- **No SARIF yet**, so it cannot upload to GitHub code scanning (issue #1).
+- **SARIF is written, not uploaded.** `--format sarif` produces the document,
+  but there is no workflow step that uploads it to GitHub code scanning yet.
 - **JSON only.** There is no report a human would read in a terminal (issue #3).
 - **R004 is broad.** It fires on any `.execute()` whose argument is built by
   formatting, because the tool cannot see what `execute` belongs to without
@@ -364,8 +388,8 @@ These are real, and a review tool that hides them is worse than useless:
 
 Tracked as issues on this repository, in the order they will be built:
 
-1. [#1](https://github.com/ar-yan9/appsec-review/issues/1) SARIF 2.1.0 output
-   and an upload step in CI.
+1. [#1](https://github.com/ar-yan9/appsec-review/issues/1) SARIF 2.1.0 output -
+   **output done**, the upload step in CI is still to come.
 2. [#2](https://github.com/ar-yan9/appsec-review/issues/2) The remaining
    detectors: `yaml`, weak hashing, `assert` for access checks, `tempfile`, TLS.
 3. [#3](https://github.com/ar-yan9/appsec-review/issues/3) A human-readable text
