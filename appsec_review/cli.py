@@ -12,7 +12,7 @@ import json
 import sys
 from pathlib import Path
 
-from . import __version__, rules
+from . import __version__, rules, threatmodel
 from .models import Severity
 from .scanner import scan_targets
 
@@ -59,6 +59,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     subparsers.add_parser("rules", help="list the detector rules")
+    threatmodel.add_subparser(subparsers)
     subparsers.add_parser("version", help="print the version")
     return parser
 
@@ -77,6 +78,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "version":
         print(f"appsec-review {__version__}")
         return 0
+
+    if args.command == "threat-model":
+        return threatmodel.run(args)
 
     if args.command == "rules":
         payload = {
