@@ -12,7 +12,7 @@ import json
 import sys
 from pathlib import Path
 
-from . import __version__, rules, suppressions, threatmodel
+from . import __version__, rules, suppressions, threatmodel, tuning
 from .models import Severity
 from .scanner import scan_targets
 
@@ -65,6 +65,23 @@ def build_parser() -> argparse.ArgumentParser:
         "when it exists)",
     )
     scan.add_argument(
+        "--verdicts",
+        metavar="FILE",
+        help=f"verdict store to tune from (default: {tuning.DEFAULT_STORE} when it exists)",
+    )
+    scan.add_argument(
+        "--no-tuning",
+        action="store_true",
+        help="ignore recorded verdicts for this scan",
+    )
+    scan.add_argument(
+        "--reflect",
+        action="store_true",
+        help="ask a local Ollama model about each finding (optional, needs Ollama)",
+    )
+    scan.add_argument("--model", default=tuning.DEFAULT_MODEL, metavar="NAME")
+    scan.add_argument("--ollama-url", default=tuning.DEFAULT_OLLAMA_URL, metavar="URL")
+    scan.add_argument(
         "-o",
         "--output",
         metavar="FILE",
@@ -73,6 +90,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     subparsers.add_parser("rules", help="list the detector rules")
     threatmodel.add_subparser(subparsers)
+    tuning.add_subparsers(subparsers)
     subparsers.add_parser("version", help="print the version")
     return parser
 
@@ -91,6 +109,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "version":
         print(f"appsec-review {__version__}")
         return 0
+
+    if args.command in {"mark", "suggest-rules"}:
+        try:
+            return tuning.run(args)
+        except tuning.TuningError as error:
+            print(f"appsec-review: {error}", file=sys.stderr)
+            return 2
 
     if args.command == "threat-model":
         return threatmodel.run(args)
@@ -128,6 +153,27 @@ def main(argv: list[str] | None = None) -> int:
         print(f"appsec-review: {error}", file=sys.stderr)
         return 2
 
+    adjustments = []
+    verdicts = []
+    if not args.no_tuning:
+        store_path = Path(args.verdicts) if args.verdicts else tuning.DEFAULT_STORE
+        try:
+            verdicts = tuning.load_store(store_path)
+        except tuning.TuningError as error:
+            print(f"appsec-review: {error}", file=sys.stderr)
+            return 2
+        adjustments = tuning.adjust(verdicts)
+        ignores.extend(
+            suppressions.Ignore(
+                rule=adjustment.rule_id,
+                path=adjustment.target,
+                reason=adjustment.reason,
+                source="tuning",
+            )
+            for adjustment in adjustments
+            if adjustment.kind == "suppress"
+        )
+
     try:
         result = scan_targets(
             args.paths, exclude=args.exclude, min_severity=minimum, ignores=ignores
@@ -135,6 +181,19 @@ def main(argv: list[str] | None = None) -> int:
     except suppressions.SuppressionError as error:
         print(f"appsec-review: {error}", file=sys.stderr)
         return 2
+
+    notes = tuning.apply_raises(result, adjustments)
+    if verdicts or adjustments:
+        result.tuning = {
+            "verdicts": len(verdicts),
+            "adjustments": [adjustment.to_dict() for adjustment in adjustments],
+            "notes": notes,
+        }
+    if args.reflect:
+        reflection_notes = tuning.reflect_all(result, args.model, args.ollama_url)
+        if result.tuning is None:
+            result.tuning = {"verdicts": 0, "adjustments": [], "notes": []}
+        result.tuning["reflection"] = reflection_notes
     payload = json.dumps(result.to_dict(), indent=2)
     _emit(payload, args.output)
 
