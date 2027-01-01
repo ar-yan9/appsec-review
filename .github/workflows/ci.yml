@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: tests (${{ matrix.os }}, Python ${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ["3.10", "3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e .
+      - name: Run the tests
+        run: python -m unittest discover -s tests -v
+
+  self-scan:
+    name: self-scan on the sample application
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: python -m pip install -e .
+      - name: Scan the sample application
+        run: appsec-review scan examples/vulnerable_app.py -o self-scan.json
+      - name: Check the scan found exactly the planted patterns
+        run: |
+          python - <<'PY'
+          import json
+
+          payload = json.load(open("self-scan.json", encoding="utf-8"))
+          expected = {"R001": 1, "R002": 1, "R003": 1, "R004": 1, "R005": 1}
+          actual = payload["summary"]["by_rule"]
+          assert actual == expected, f"expected {expected}, got {actual}"
+          assert payload["files_scanned"] == 1, payload["files_scanned"]
+          print("self-scan found", payload["summary"]["total"], "findings:", actual)
+          PY
