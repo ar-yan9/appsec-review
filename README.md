@@ -28,7 +28,9 @@ are not in the code yet, and nothing in this README claims they are.
 - `rules` prints the rule table as JSON, so a report can be joined against it.
 - `threat-model` reads an architecture description and writes a STRIDE model,
   in text or JSON (see [Threat model](#threat-model)).
-- 144 unit tests; CI runs them on Linux and Windows across Python 3.10 to 3.13,
+- Suppressions by comment, option or config file, with every suppressed finding
+  counted rather than dropped (see [Suppressions](#suppressions)).
+- 184 unit tests; CI runs them on Linux and Windows across Python 3.10 to 3.13,
   plus a job that scans the sample application and checks it found exactly the
   planted patterns.
 
@@ -193,6 +195,57 @@ deterministic: the same description always produces the same model.
 
 `--fail-on` defaults to `none`, so a plain `scan` never fails a build.
 
+## Suppressions
+
+A finding you have read and accepted should not come back every run, and it
+should not vanish either. There are three ways to suppress one, and every
+suppression is counted in the output.
+
+A comment on the finding's line, or on the line above it:
+
+```python
+cursor.execute("SELECT id FROM users WHERE name = '%s'" % name)  # appsec-review: ignore R004 -- values are ints
+# appsec-review: ignore R001, R005 -- generated migration
+os.system(command)
+```
+
+Only real comments count: the directive is read from the token stream, so the
+same text inside a string literal suppresses nothing.
+
+A command line option, `RULE` or `RULE:PATH_GLOB`, repeatable:
+
+```bash
+appsec-review scan . --ignore R004:migrations/* --ignore R002
+```
+
+Or a committed config file, `.appsec-review.json` in the working directory, so a
+repository carries its own exceptions (or point at another file with `--config`):
+
+```json
+{"ignore": [{"rule": "R004", "path": "migrations/*", "reason": "generated SQL"}]}
+```
+
+A suppressed finding leaves `findings` and lands in `suppressed` with the reason
+and where the suppression came from, and the summary counts it. A real run:
+
+```json
+{
+  "summary": {
+    "total": 4,
+    "suppressed": 1,
+    "by_rule": {"R001": 1, "R002": 1, "R003": 1, "R004": 1},
+    "suppressed_by_rule": {"R005": 1}
+  },
+  "suppressed": [
+    {"rule_id": "R005", "line": 61, "reason": "", "suppressed_by": "option"}
+  ]
+}
+```
+
+`--fail-on` only looks at what is still reported, so an accepted finding does
+not fail a build, and a malformed directive fails the scan with the line number
+rather than quietly doing nothing.
+
 ## Known limits
 
 These are real, and a review tool that hides them is worse than useless:
@@ -205,7 +258,8 @@ These are real, and a review tool that hides them is worse than useless:
 - **R004 is broad.** It fires on any `.execute()` whose argument is built by
   formatting, because the tool cannot see what `execute` belongs to without
   running the code. A codebase that uses `execute()` for something other than
-  SQL will get false positives it cannot yet silence (issue #5).
+  SQL gets false positives; they can be suppressed per path (see
+  [Suppressions](#suppressions)) but the rule cannot tell the difference itself.
 - **One file at a time.** There is no data-flow or taint tracking across
   functions and files, so a value that is unsafe three calls away from where it
   is used is not followed.
@@ -227,7 +281,7 @@ Tracked as issues on this repository, in the order they will be built:
    [Threat model](#threat-model).
 5. [#5](https://github.com/ar-yan9/appsec-review/issues/5) Suppressions for
    R004 and for anything else a project wants to wave through, counted rather
-   than dropped.
+   than dropped - **done**, see [Suppressions](#suppressions).
 6. [#6](https://github.com/ar-yan9/appsec-review/issues/6) Adaptive rule tuning:
    recorded reviewer verdicts suppress repeat false positives and raise
    confirmed findings, with every automatic decision shown and counted.
@@ -239,6 +293,7 @@ appsec_review/
   models.py       Finding, Severity, RuleInfo and the parsed source file
   rules.py        the five detectors, their CWE and OWASP mapping, and the registry
   scanner.py      file walking, parsing, the scan result
+  suppressions.py directives, options and the config file, and what they silenced
   threatmodel.py  the architecture description and the STRIDE model built from it
   cli.py          the command line: scan, rules, threat-model, version
 tests/
@@ -246,6 +301,7 @@ tests/
   test_scanner.py   discovery, parsing, skipped files, result shape
   test_cli.py          output, filters, exit codes, python -m
   test_threatmodel.py  parsing, validation, applicability per category, rendering
+  test_suppressions.py directives, matching, the config file and the counts
 examples/
   vulnerable_app.py  an insecure sample with a safe counterpart for each pattern
   architecture.json  the system the threat-model example is generated from
