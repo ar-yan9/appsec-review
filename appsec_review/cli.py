@@ -1,8 +1,9 @@
 """Command line entry point.
 
 Output is JSON on stdout, which is what makes the tool usable from a script or
-another program today. A human-readable report and SARIF are the next slices
-and are tracked as issues in the repository.
+another program, and SARIF 2.1.0 with ``--format sarif`` for a code-scanning
+dashboard. A human-readable report is the next slice and is tracked as an issue
+in the repository.
 """
 
 from __future__ import annotations
@@ -12,7 +13,7 @@ import json
 import sys
 from pathlib import Path
 
-from . import __version__, rules, suppressions, threatmodel, tuning
+from . import __version__, rules, sarif, suppressions, threatmodel, tuning
 from .models import Severity
 from .scanner import scan_targets
 
@@ -82,10 +83,16 @@ def build_parser() -> argparse.ArgumentParser:
     scan.add_argument("--model", default=tuning.DEFAULT_MODEL, metavar="NAME")
     scan.add_argument("--ollama-url", default=tuning.DEFAULT_OLLAMA_URL, metavar="URL")
     scan.add_argument(
+        "--format",
+        choices=["json", "sarif"],
+        default="json",
+        help="output format: our own JSON (default) or SARIF 2.1.0 for a code-scanning dashboard",
+    )
+    scan.add_argument(
         "-o",
         "--output",
         metavar="FILE",
-        help="write the JSON result to this file instead of stdout",
+        help="write the result to this file instead of stdout",
     )
 
     subparsers.add_parser("rules", help="list the detector rules")
@@ -194,7 +201,10 @@ def main(argv: list[str] | None = None) -> int:
         if result.tuning is None:
             result.tuning = {"verdicts": 0, "adjustments": [], "notes": []}
         result.tuning["reflection"] = reflection_notes
-    payload = json.dumps(result.to_dict(), indent=2)
+    if args.format == "sarif":
+        payload = sarif.dumps(result)
+    else:
+        payload = json.dumps(result.to_dict(), indent=2)
     _emit(payload, args.output)
 
     if args.fail_on != "none":
