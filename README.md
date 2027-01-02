@@ -23,7 +23,7 @@ this README claims they are.
 - `scan` walks files and directories, parses every `.py` file, runs each rule
   and prints a JSON result. A file that fails to parse is reported as skipped
   with its reason, never dropped silently.
-- Five detectors, all working on the syntax tree (see [Rules](#rules)).
+- Ten detectors, all working on the syntax tree (see [Rules](#rules)).
 - `--min-severity` to filter, `--exclude` to skip paths, `-o` to write the
   result to a file, and `--fail-on` to turn a scan into a CI gate.
 - `--format sarif` writes SARIF 2.1.0 for a code-scanning dashboard, with the
@@ -367,9 +367,8 @@ a closed port.
 
 These are real, and a review tool that hides them is worse than useless:
 
-- **Five rules.** `yaml.load` without `SafeLoader`, weak hashing, `assert` used
-  for an access check, `tempfile.mktemp` and disabled TLS verification are not
-  implemented yet (issue #2).
+- **Ten rules, all syntactic.** A rule matches a construct, never a data flow,
+  so a value that only becomes dangerous three calls away is not followed.
 - **SARIF is written, not uploaded.** `--format sarif` produces the document,
   but there is no workflow step that uploads it to GitHub code scanning yet.
 - **JSON only.** There is no report a human would read in a terminal (issue #3).
@@ -391,7 +390,8 @@ Tracked as issues on this repository, in the order they will be built:
 1. [#1](https://github.com/ar-yan9/appsec-review/issues/1) SARIF 2.1.0 output -
    **output done**, the upload step in CI is still to come.
 2. [#2](https://github.com/ar-yan9/appsec-review/issues/2) The remaining
-   detectors: `yaml`, weak hashing, `assert` for access checks, `tempfile`, TLS.
+   detectors: `yaml`, weak hashing, `assert` for access checks, `tempfile`, TLS -
+   **done**, R006 to R010.
 3. [#3](https://github.com/ar-yan9/appsec-review/issues/3) A human-readable text
    report.
 4. [#4](https://github.com/ar-yan9/appsec-review/issues/4) A STRIDE threat model
