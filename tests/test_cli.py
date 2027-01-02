@@ -33,7 +33,9 @@ class VersionAndRulesTests(unittest.TestCase):
         code, out, _ = run(["rules"])
         self.assertEqual(code, 0)
         payload = json.loads(out)
-        self.assertEqual(len(payload["rules"]), 5)
+        from appsec_review.rules import RULE_INFO
+
+        self.assertEqual(len(payload["rules"]), len(RULE_INFO))
         self.assertEqual(payload["rules"][0]["id"], "R001")
 
     def test_rules_carry_cwe_and_owasp(self):
