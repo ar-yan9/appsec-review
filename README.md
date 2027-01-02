@@ -11,12 +11,11 @@ their time on design, data flow and the parts no rule can judge.
 
 No dependencies, no service, no API key. Python 3.10 or newer.
 
-**Status: 0.1.0, early.** Source scanning with five detectors, JSON and SARIF
-2.1.0 output, a STRIDE threat model generated from an architecture description,
-suppressions, and adaptive rule tuning from recorded verdicts. The
-human-readable report and the remaining detectors are planned and tracked as
-issues (see [Roadmap](#roadmap)); they are not in the code yet, and nothing in
-this README claims they are.
+**Status: 0.1.0, early.** Source scanning with ten detectors, JSON, SARIF 2.1.0
+and plain text output, a STRIDE threat model generated from an architecture
+description, suppressions, and adaptive rule tuning from recorded verdicts.
+Suppressions, tuning and the rest of the roadmap are tracked as issues (see
+[Roadmap](#roadmap)), and nothing in this README claims more than the code does.
 
 ## What works today
 
@@ -29,6 +28,9 @@ this README claims they are.
 - `--format sarif` writes SARIF 2.1.0 for a code-scanning dashboard, with the
   CWE and OWASP category on every rule, a `security-severity` GitHub can sort
   on, and the same fingerprint the verdict store uses (see [SARIF](#sarif)).
+- `--format text` writes a review for a person: worst first, with the location,
+  the source line, the CWE and OWASP category and the fix, then the suppressed
+  and skipped entries and any tuning notes.
 - `rules` prints the rule table as JSON, so a report can be joined against it.
 - `threat-model` reads an architecture description and writes a STRIDE model,
   in text or JSON (see [Threat model](#threat-model)).
@@ -66,6 +68,9 @@ appsec-review scan . --exclude "vendor/*" --exclude "*_test.py" --fail-on high
 
 # SARIF for a code-scanning dashboard
 appsec-review scan src/ --format sarif -o results.sarif
+
+# a review for a person, without the fix text
+appsec-review scan src/ --format text --no-remediation
 
 # the rule table
 appsec-review rules
@@ -393,7 +398,7 @@ Tracked as issues on this repository, in the order they will be built:
    detectors: `yaml`, weak hashing, `assert` for access checks, `tempfile`, TLS -
    **done**, R006 to R010.
 3. [#3](https://github.com/ar-yan9/appsec-review/issues/3) A human-readable text
-   report.
+   report - **done**, `--format text`.
 4. [#4](https://github.com/ar-yan9/appsec-review/issues/4) A STRIDE threat model
    generated from an architecture description file - **done**, see
    [Threat model](#threat-model).
