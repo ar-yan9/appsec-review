@@ -1,9 +1,8 @@
 """Command line entry point.
 
 Output is JSON on stdout, which is what makes the tool usable from a script or
-another program, and SARIF 2.1.0 with ``--format sarif`` for a code-scanning
-dashboard. A human-readable report is the next slice and is tracked as an issue
-in the repository.
+another program, SARIF 2.1.0 with ``--format sarif`` for a code-scanning
+dashboard, and a plain text review with ``--format text`` for a person.
 """
 
 from __future__ import annotations
@@ -13,7 +12,7 @@ import json
 import sys
 from pathlib import Path
 
-from . import __version__, rules, sarif, suppressions, threatmodel, tuning
+from . import __version__, report, rules, sarif, suppressions, threatmodel, tuning
 from .models import Severity
 from .scanner import scan_targets
 
@@ -84,9 +83,15 @@ def build_parser() -> argparse.ArgumentParser:
     scan.add_argument("--ollama-url", default=tuning.DEFAULT_OLLAMA_URL, metavar="URL")
     scan.add_argument(
         "--format",
-        choices=["json", "sarif"],
+        choices=["json", "sarif", "text"],
         default="json",
-        help="output format: our own JSON (default) or SARIF 2.1.0 for a code-scanning dashboard",
+        help="output format: our own JSON (default), SARIF 2.1.0 for a "
+        "code-scanning dashboard, or text for a person",
+    )
+    scan.add_argument(
+        "--no-remediation",
+        action="store_true",
+        help="in the text report, leave out the fix for each finding",
     )
     scan.add_argument(
         "-o",
@@ -203,6 +208,8 @@ def main(argv: list[str] | None = None) -> int:
         result.tuning["reflection"] = reflection_notes
     if args.format == "sarif":
         payload = sarif.dumps(result)
+    elif args.format == "text":
+        payload = report.dumps(result, show_remediation=not args.no_remediation)
     else:
         payload = json.dumps(result.to_dict(), indent=2)
     _emit(payload, args.output)
