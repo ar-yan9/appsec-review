@@ -20,6 +20,8 @@ from typing import Callable, Iterable, Iterator
 from .models import Finding, RuleInfo, Severity, SourceFile
 
 OWASP_INJECTION = "A03:2021 Injection"
+OWASP_CRYPTO = "A02:2021 Cryptographic Failures"
+OWASP_DESIGN = "A04:2021 Insecure Design"
 OWASP_INTEGRITY = "A08:2021 Software and Data Integrity Failures"
 
 SUBPROCESS_WITH_SHELL = "Command injection through a shell"
@@ -27,6 +29,11 @@ DYNAMIC_SQL = "SQL built by string formatting"
 UNSAFE_EVAL = "Dynamic code execution with eval/exec"
 UNSAFE_DESERIALISATION = "Deserialisation of untrusted data with pickle"
 OS_SHELL_CALL = "Shell command run through os.system/os.popen"
+WEAK_HASH = "Weak hash used for a security decision"
+ASSERT_AS_GUARD = "Access check written as an assert"
+TEMP_FILE_RACE = "Predictable temporary file name"
+UNSAFE_YAML = "YAML loaded without the safe loader"
+TLS_VERIFICATION_OFF = "TLS certificate verification turned off"
 
 
 # --------------------------------------------------------------------------
@@ -253,6 +260,167 @@ def check_os_shell(source: SourceFile) -> Iterator[Finding]:
         )
 
 
+
+# --------------------------------------------------------------------------
+# R006 - weak hashing
+# --------------------------------------------------------------------------
+
+_WEAK_HASH_CALLS = {"hashlib.md5", "hashlib.sha1", "Crypto.Hash.MD5.new", "Crypto.Hash.SHA1.new"}
+_WEAK_HASH_NAMES = {"md5", "sha1"}
+
+
+def check_weak_hash(source: SourceFile) -> Iterator[Finding]:
+    for node in ast.walk(source.tree):
+        if not isinstance(node, ast.Call):
+            continue
+        name = call_name(node)
+        weak = name in _WEAK_HASH_CALLS
+        if name in {"hashlib.new", "Crypto.Hash.new"}:
+            algorithm = constant_str(node.args[0]) if node.args else None
+            weak = (algorithm or "").strip().lower() in _WEAK_HASH_NAMES
+        if not weak:
+            continue
+        yield _finding(
+            R006,
+            source,
+            node,
+            f"`{name}()` builds a digest that is no longer safe against a "
+            "determined attacker. For anything that has to stay secret, use "
+            "sha256 or better; for passwords, use a password hash "
+            "(bcrypt, scrypt, argon2, pbkdf2_hmac) with a per-user salt.",
+        )
+
+
+# --------------------------------------------------------------------------
+# R007 - assert as an access check
+# --------------------------------------------------------------------------
+
+_GUARD_WORDS = ("user", "admin", "role", "auth", "permission", "owner", "token", "session", "scope")
+
+
+def _mentions_guard(node: ast.AST) -> bool:
+    for inner in ast.walk(node):
+        name = ""
+        if isinstance(inner, ast.Name):
+            name = inner.id
+        elif isinstance(inner, ast.Attribute):
+            name = inner.attr
+        if name and any(word in name.lower() for word in _GUARD_WORDS):
+            return True
+    return False
+
+
+def check_assert_guard(source: SourceFile) -> Iterator[Finding]:
+    for node in ast.walk(source.tree):
+        if not isinstance(node, ast.Assert):
+            continue
+        if not _mentions_guard(node.test):
+            continue
+        yield _finding(
+            R007,
+            source,
+            node,
+            "This access check is an `assert`, and Python removes every assert "
+            "when it runs with -O, so the check silently disappears in that "
+            "mode. Raise an exception instead (raise PermissionError(...)), or "
+            "let the framework's permission check decide.",
+        )
+
+
+# --------------------------------------------------------------------------
+# R008 - tempfile.mktemp
+# --------------------------------------------------------------------------
+
+_MKTEMP_NAMES = {"tempfile.mktemp", "mktemp"}
+
+
+def check_mktemp(source: SourceFile) -> Iterator[Finding]:
+    for node in ast.walk(source.tree):
+        if not isinstance(node, ast.Call):
+            continue
+        if call_name(node) not in _MKTEMP_NAMES:
+            continue
+        yield _finding(
+            R008,
+            source,
+            node,
+            "`mktemp()` returns a name and creates nothing, so another process "
+            "can take the file between the call and the open. Use "
+            "tempfile.mkstemp() or NamedTemporaryFile(), which create the file.",
+        )
+
+
+# --------------------------------------------------------------------------
+# R009 - yaml.load without the safe loader
+# --------------------------------------------------------------------------
+
+_SAFE_LOADER_NAMES = {"SafeLoader", "yaml.SafeLoader", "CSafeLoader", "yaml.CSafeLoader"}
+
+
+def _loader_is_safe(call: ast.Call) -> bool:
+    loader = keyword_value(call, "Loader")
+    if loader is None:
+        return False
+    name = dotted_name(loader) if not isinstance(loader, ast.Name) else loader.id
+    return name in _SAFE_LOADER_NAMES
+
+
+def check_unsafe_yaml(source: SourceFile) -> Iterator[Finding]:
+    for node in ast.walk(source.tree):
+        if not isinstance(node, ast.Call):
+            continue
+        if call_name(node) not in {"yaml.load", "yaml.unsafe_load"}:
+            continue
+        if call_name(node) == "yaml.load" and _loader_is_safe(node):
+            continue
+        yield _finding(
+            R009,
+            source,
+            node,
+            "`yaml.load()` without SafeLoader can build arbitrary Python "
+            "objects from the document, which is the same exposure as pickle. "
+            "Use yaml.safe_load(), or pass Loader=yaml.SafeLoader.",
+        )
+
+
+# --------------------------------------------------------------------------
+# R010 - TLS verification turned off
+# --------------------------------------------------------------------------
+
+_UNVERIFIED_CALLS = {"ssl._create_unverified_context", "ssl._create_default_https_context"}
+_TLS_LIBRARY_CALLS = {"requests.get", "requests.post", "requests.put", "requests.delete",
+                      "requests.patch", "requests.request", "requests.head",
+                      "httpx.get", "httpx.post", "httpx.put", "httpx.delete",
+                      "httpx.request", "httpx.head", "httpx.stream"}
+
+
+def check_tls_verification(source: SourceFile) -> Iterator[Finding]:
+    for node in ast.walk(source.tree):
+        if not isinstance(node, ast.Call):
+            continue
+        name = call_name(node)
+        if name == "ssl._create_unverified_context":
+            yield _finding(
+                R010,
+                source,
+                node,
+                "An unverified SSL context accepts any certificate, so the "
+                "connection can be intercepted without anything failing. Drop "
+                "the argument and let the default context verify.",
+            )
+            continue
+        if name in _TLS_LIBRARY_CALLS and is_constant(keyword_value(node, "verify"), False):
+            yield _finding(
+                R010,
+                source,
+                node,
+                "`verify=False` turns certificate checking off for this request, "
+                "so nothing proves the server is the one you meant to talk to. "
+                "Leave verification on; if a private CA is involved, point "
+                "`verify` at its bundle instead.",
+            )
+
+
 # --------------------------------------------------------------------------
 # the registry
 # --------------------------------------------------------------------------
@@ -329,7 +497,72 @@ R005 = Rule(
     check=check_os_shell,
 )
 
-RULES: tuple[Rule, ...] = (R001, R002, R003, R004, R005)
+R006 = Rule(
+    info=RuleInfo(
+        id="R006",
+        title=WEAK_HASH,
+        severity=Severity.MEDIUM,
+        cwe="CWE-327",
+        owasp=OWASP_CRYPTO,
+        remediation="Use sha256 or better for integrity, and a password hash "
+        "(bcrypt, scrypt, argon2 or pbkdf2_hmac) with a per-user salt for "
+        "passwords.",
+    ),
+    check=check_weak_hash,
+)
+
+R007 = Rule(
+    info=RuleInfo(
+        id="R007",
+        title=ASSERT_AS_GUARD,
+        severity=Severity.MEDIUM,
+        cwe="CWE-617",
+        owasp=OWASP_DESIGN,
+        remediation="Replace the assert with an explicit check that raises, for "
+        "example raise PermissionError(\"not allowed\"), so it survives -O.",
+    ),
+    check=check_assert_guard,
+)
+
+R008 = Rule(
+    info=RuleInfo(
+        id="R008",
+        title=TEMP_FILE_RACE,
+        severity=Severity.MEDIUM,
+        cwe="CWE-377",
+        owasp=OWASP_DESIGN,
+        remediation="Use tempfile.mkstemp() or tempfile.NamedTemporaryFile(), "
+        "which create the file rather than just naming it.",
+    ),
+    check=check_mktemp,
+)
+
+R009 = Rule(
+    info=RuleInfo(
+        id="R009",
+        title=UNSAFE_YAML,
+        severity=Severity.HIGH,
+        cwe="CWE-502",
+        owasp=OWASP_INTEGRITY,
+        remediation="Use yaml.safe_load(), or pass Loader=yaml.SafeLoader.",
+    ),
+    check=check_unsafe_yaml,
+)
+
+R010 = Rule(
+    info=RuleInfo(
+        id="R010",
+        title=TLS_VERIFICATION_OFF,
+        severity=Severity.HIGH,
+        cwe="CWE-295",
+        owasp=OWASP_CRYPTO,
+        remediation="Leave certificate verification on. For a private CA, point "
+        "verify at its bundle instead of disabling the check.",
+    ),
+    check=check_tls_verification,
+)
+
+RULES: tuple[Rule, ...] = (R001, R002, R003, R004, R005, R006, R007, R008, R009, R010)
 
 RULE_INFO: tuple[RuleInfo, ...] = tuple(rule.info for rule in RULES)
 
