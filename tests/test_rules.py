@@ -8,7 +8,7 @@ trust gets ignored.
 import unittest
 
 from appsec_review.models import Severity
-from appsec_review.rules import RULE_INFO
+from appsec_review.rules import RULE_INFO, RULES
 from appsec_review.scanner import scan_source
 
 
@@ -21,7 +21,10 @@ def find(code, rule_id=None):
 
 class RuleRegistryTests(unittest.TestCase):
     def test_every_rule_is_listed(self):
-        self.assertEqual([info.id for info in RULE_INFO], ["R001", "R002", "R003", "R004", "R005"])
+        # the registry is the list: this catches a rule that is defined but
+        # never added to RULES, without pinning the count in a second place
+        self.assertEqual([info.id for info in RULE_INFO], [rule.info.id for rule in RULES])
+        self.assertGreaterEqual(len(RULE_INFO), 5)
 
     def test_rule_ids_are_unique(self):
         ids = [info.id for info in RULE_INFO]
